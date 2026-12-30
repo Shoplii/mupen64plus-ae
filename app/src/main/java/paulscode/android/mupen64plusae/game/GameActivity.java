@@ -50,7 +50,7 @@ import android.os.VibratorManager;
 import android.text.TextUtils;
 import android.util.Log;
 import android.view.Gravity;
-import android.view.InputDevice;
+
 import android.view.KeyEvent;
 import android.view.MenuItem;
 import android.view.MotionEvent;
@@ -88,6 +88,9 @@ import paulscode.android.mupen64plusae.GameSidebar;
 import paulscode.android.mupen64plusae.GameSidebar.GameSidebarActionHandler;
 import paulscode.android.mupen64plusae.dialog.ConfirmationDialog.PromptConfirmListener;
 import paulscode.android.mupen64plusae.dialog.Prompt;
+import android.view.InputDevice;
+import paulscode.android.mupen64plusae.input.AutoPadHelper;
+import paulscode.android.mupen64plusae.input.map.InputMap;
 import paulscode.android.mupen64plusae.input.PeripheralController;
 import paulscode.android.mupen64plusae.input.SensorController;
 import paulscode.android.mupen64plusae.input.TouchController;
@@ -229,6 +232,8 @@ public class GameActivity extends AppCompatActivity implements PromptConfirmList
     private NetplayFragment mNetplayFragment = null;
 
     private final boolean[] isControllerPlugged = new boolean[4];
+    private InputDevice[] mAutoPadDevices = new InputDevice[AutoPadHelper.MAX_PLAYERS];
+    private boolean mAutoPadHasControllers = false;
 
     private static final String STATE_CURRENT_FPS = "STATE_CURRENT_FPS";
     private int currentFps = -1;
@@ -561,7 +566,10 @@ public class GameActivity extends AppCompatActivity implements PromptConfirmList
                     mGlobalPrefs.touchscreenSkinPath, mGamePrefs.touchscreenProfile,
                     mGlobalPrefs.isTouchscreenAnimated, mGlobalPrefs.touchscreenScale, mGlobalPrefs.touchscreenTransparency );
 
-            mOverlay.initialize(mTouchscreenMap, !mGamePrefs.isTouchscreenHidden,
+            mAutoPadDevices = AutoPadHelper.autoAssign(mGamePrefs.playerMap);
+            mAutoPadHasControllers = false;
+            for (InputDevice d : mAutoPadDevices) { if (d != null) { mAutoPadHasControllers = true; break; } }
+            mOverlay.initialize(mTouchscreenMap, !mGamePrefs.isTouchscreenHidden && !mAutoPadHasControllers,
                     mGamePrefs.isAnalogHiddenWhenSensor, mGlobalPrefs.isTouchscreenAnimated);
         }
 
@@ -1784,15 +1792,36 @@ public class GameActivity extends AppCompatActivity implements PromptConfirmList
         // Request focus for proper listening
         inputSource.requestFocus();
 
+        // AutoPad: ensure controllers are assigned even if touchscreen was disabled
+        if (!mGamePrefs.isTouchscreenEnabled) {
+            mAutoPadDevices = AutoPadHelper.autoAssign(mGamePrefs.playerMap);
+            mAutoPadHasControllers = false;
+            for (InputDevice d : mAutoPadDevices) { if (d != null) { mAutoPadHasControllers = true; break; } }
+        }
+
         // Create the peripheral controls to handle key/stick presses
         for(int index = 0; index < mGamePrefs.isControllerEnabled.length; ++index) {
-            isControllerPlugged[index] = mGamePrefs.isPlugged[index];
+            InputDevice autoDev = (index < mAutoPadDevices.length) ? mAutoPadDevices[index] : null;
+            if (autoDev != null) {
+                isControllerPlugged[index] = true;
+                InputMap autoMap = AutoPadHelper.buildInputMapForDevice(autoDev);
+                new PeripheralController( mCoreFragment, mGameSurface, mGlobalPrefs, mRomGoodName,
+                        index + 1, mGamePrefs.playerMap, autoMap, true, 15, 100, 100,
+                        mGlobalPrefs.holdControllerBottons, mOverlay, this, null, mKeyProvider, mAxisProvider );
+                Log.i(TAG, "AutoPad enabled P" + (index + 1) + " -> " + autoDev.getName());
+            } else {
+                isControllerPlugged[index] = mGamePrefs.isPlugged[index];
 
-            if( mGamePrefs.isControllerEnabled[index])
-            {
-                final ControllerProfile p = mGamePrefs.controllerProfile[index];
-                initSingleController(index + 1, p);
+                if( mGamePrefs.isControllerEnabled[index])
+                {
+                    final ControllerProfile p = mGamePrefs.controllerProfile[index];
+                    initSingleController(index + 1, p);
+                }
             }
+        }
+
+        if (mAutoPadHasControllers && mOverlay != null) {
+            mOverlay.onTouchControlsHide();
         }
     }
 
@@ -1906,6 +1935,9 @@ public class GameActivity extends AppCompatActivity implements PromptConfirmList
 
     private void checkForNewController(int hardwareId)
     {
+        // AutoPad: ignore ghost HID interfaces
+        InputDevice autoDev = InputDevice.getDevice(hardwareId);
+        if (autoDev != null && !AutoPadHelper.isRealGamepad(autoDev)) return;
         // Attempt to reconnect any disconnected devices
         int player = mGamePrefs.playerMap.reconnectDevice( hardwareId );
 

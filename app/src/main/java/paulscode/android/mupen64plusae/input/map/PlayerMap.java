@@ -30,6 +30,8 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map.Entry;
 
+import android.view.InputDevice;
+import paulscode.android.mupen64plusae.input.AutoPadHelper;
 import paulscode.android.mupen64plusae.input.provider.AbstractProvider;
 
 public class PlayerMap extends SerializableMap
@@ -130,6 +132,11 @@ public class PlayerMap extends SerializableMap
      */
     public int reconnectDevice( int hardwareId )
     {
+        // AutoPad: ignore ghost HID interfaces (e.g. GameSir CONSUMER CONTROL)
+        InputDevice autoPadDev = InputDevice.getDevice( hardwareId );
+        if( autoPadDev != null && !AutoPadHelper.isRealGamepad( autoPadDev ) )
+            return -1;
+
         // If the device is not mapped to any player...
         if( mMap.get( hardwareId ) == 0 && AbstractProvider.isHardwareAvailable( hardwareId ) )
         {
